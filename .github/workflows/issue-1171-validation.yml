@@ -1,0 +1,71 @@
+name: Donation wallet validation
+on:
+  push:
+    branches: [validation/1171-wallet-choice-k72e]
+permissions:
+  contents: read
+jobs:
+  donation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://build-smoke.invalid
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: build-smoke-placeholder-anon-key
+      SUPABASE_SERVICE_ROLE_KEY: build-smoke-placeholder-service-role-key
+      SUPABASE_DB_URL: postgresql://build-smoke:build-smoke@build-smoke.invalid:5432/postgres
+      NEXT_PUBLIC_KYC_API_BASE_URL: https://build-smoke.invalid
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: build-smoke-placeholder-not-a-secret
+      NEXT_PUBLIC_APP_ENV: production
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: Install locked dependencies
+        id: install
+        timeout-minutes: 10
+        run: bun install --frozen-lockfile --ignore-scripts 2>&1 | tee "$RUNNER_TEMP/install.log"
+      - name: Focused donation regressions
+        if: always() && steps.install.outcome == 'success'
+        working-directory: apps/web
+        timeout-minutes: 5
+        run: bun test test/donation-checkout.test.ts test/external-donation-signer.test.ts 2>&1 | tee "$RUNNER_TEMP/donation-tests.log"
+      - name: Check changed TypeScript files
+        if: always() && steps.install.outcome == 'success'
+        timeout-minutes: 3
+        run: |
+          git diff --name-only --diff-filter=ACMR 300fe997aa26a3758d1ccee0c671800c604ee12c HEAD -- '*.ts' '*.tsx' > "$RUNNER_TEMP/changed-typescript.txt"
+          xargs -r -d '\n' bunx --no-install biome ci < "$RUNNER_TEMP/changed-typescript.txt" 2>&1 | tee "$RUNNER_TEMP/biome.log"
+      - name: Web typecheck
+        if: always() && steps.install.outcome == 'success'
+        working-directory: apps/web
+        timeout-minutes: 5
+        run: bunx --no-install tsc --noEmit 2>&1 | tee "$RUNNER_TEMP/typecheck.log"
+      - name: Build boundary regression
+        if: always() && steps.install.outcome == 'success'
+        working-directory: apps/web
+        timeout-minutes: 3
+        run: bun scripts/test-build-boundary.ts 2>&1 | tee "$RUNNER_TEMP/build-boundary.log"
+      - name: Web production build smoke
+        if: always() && steps.install.outcome == 'success'
+        working-directory: apps/web
+        timeout-minutes: 15
+        run: bun run build 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Save validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: donation-validation
+          path: |
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/changed-typescript.txt
+          if-no-files-found: ignore
